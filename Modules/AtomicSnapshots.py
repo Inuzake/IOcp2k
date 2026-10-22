@@ -2442,3 +2442,108 @@ def transform_voigt(tensor, voigt_to_mat = False):
         new_tensor[5] = tensor[0,1]
     
     return new_tensor
+
+
+def find_molecules(self, covalent_cutoff, metal_symbols=("Ca", "Zn", "Mg")):
+    """
+    Group non-metal atoms into molecules using a covalent-distance cutoff.
+
+    Atoms are in the same molecule when they are connected by one or more
+    pairwise distances less than or equal to ``covalent_cutoff``. Metal atoms
+    are excluded so coordination contacts do not join separate molecules.
+
+    Returns a list of molecules, each represented by the original atom indices.
+    """
+    if covalent_cutoff <= 0:
+        raise ValueError("covalent_cutoff must be greater than zero")
+
+    symbols = self.get_chemical_symbols()
+    distances = self.get_all_distances(mic=True)
+    included = [i for i, symbol in enumerate(symbols) if symbol not in metal_symbols]
+    neighbors = {i: [] for i in included}
+
+    for offset, i in enumerate(included):
+        for j in included[offset + 1:]:
+            if distances[i, j] <= covalent_cutoff:
+                neighbors[i].append(j)
+                neighbors[j].append(i)
+
+    molecules = []
+    visited = set()
+    for start in included:
+        if start in visited:
+            continue
+
+        molecule = []
+        stack = [start]
+        visited.add(start)
+        while stack:
+            current = stack.pop()
+            molecule.append(current)
+            for neighbor in neighbors[current]:
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    stack.append(neighbor)
+        molecules.append(sorted(molecule))
+
+    return molecules
+
+
+def find_metal_coordinated_species(
+    self,
+    covalent_cutoff,
+    coordination_cutoff,
+    metal_symbols=("Ca", "Zn", "Mg"),
+):
+    """
+    Find atom indices in molecules coordinated to each metal atom.
+
+    A molecule is considered coordinated when one or more of its oxygen atoms
+    are within ``coordination_cutoff`` of a metal. The result is keyed by each
+    metal's atom index and includes all H, C, and O indices in those molecules,
+    as well as the subset of oxygens directly coordinating the metal.
+    """
+    if coordination_cutoff <= 0:
+        raise ValueError("coordination_cutoff must be greater than zero")
+
+    symbols = self.get_chemical_symbols()
+    molecules = find_molecules(self, covalent_cutoff, metal_symbols)
+    distances = self.get_all_distances(mic=True)
+    metal_ids = [i for i, symbol in enumerate(symbols) if symbol in metal_symbols]
+    oxygen_ids = [i for i, symbol in enumerate(symbols) if symbol == "O"]
+    hydrogen_ids = [i for i, symbol in enumerate(symbols) if symbol == "H"]
+    carbon_ids = [i for i, symbol in enumerate(symbols) if symbol == "C"]
+
+    if not metal_ids:
+        raise ValueError(f"No atoms found for metal symbols {metal_symbols}")
+
+    molecule_for_atom = {
+        atom_id: molecule_id
+        for molecule_id, molecule in enumerate(molecules)
+        for atom_id in molecule
+    }
+
+    coordinated = {}
+    for metal_id in metal_ids:
+        coordinating_oxygens = [
+            oxygen_id for oxygen_id in oxygen_ids
+            if distances[metal_id, oxygen_id] <= coordination_cutoff
+        ]
+        molecule_ids = sorted({
+            molecule_for_atom[oxygen_id]
+            for oxygen_id in coordinating_oxygens
+        })
+        coordinated_atom_ids = {
+            atom_id
+            for molecule_id in molecule_ids
+            for atom_id in molecules[molecule_id]
+        }
+        coordinated[metal_id] = {
+            "molecule_ids": molecule_ids,
+            "coordinating_oxygen_ids": coordinating_oxygens,
+            "oxygen_ids": [i for i in oxygen_ids if i in coordinated_atom_ids],
+            "carbon_ids": [i for i in carbon_ids if i in coordinated_atom_ids],
+            "hydrogen_ids": [i for i in hydrogen_ids if i in coordinated_atom_ids],
+        }
+
+    return coordinated
