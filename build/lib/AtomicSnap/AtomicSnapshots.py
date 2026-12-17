@@ -582,7 +582,7 @@ class AtomicSnapshots:
         # Set up the unit cell in Angstrom
         self.unit_cell = np.copy(unit_cell)
         
-        avail_calc_type = ['GEO_OPT', 'MD']
+        avail_calc_type = ['GEO_OPT', 'MD', 'SPE']
         if not(calc_type in avail_calc_type):
             raise ValueError('Choose calc_type among {}'.format(avail_calc_type))
         self.calc_type = calc_type
@@ -599,6 +599,8 @@ class AtomicSnapshots:
         self.N_atoms = int(lines[0])
         # Get the number of MD, GEO_OPT steps
         for index, line in enumerate(lines):
+            if self.calc_type == "SPE":
+                self.snapshots = 1
             if line.startswith(' i ='):
                 self.snapshots += 1
             if calc_type == 'MD':
@@ -651,7 +653,8 @@ class AtomicSnapshots:
             file_index = isnap * (self.N_atoms + 2) + 2
             
             # This is the potential energy
-            self.energies[isnap] = float(lines[file_index - 1].split()[-1])
+            if self.calc_type in ("GEO_OPT", "MD"):
+                self.energies[isnap] = float(lines[file_index - 1].split()[-1])
             for iatom in range(self.N_atoms):
                 coords = np.asarray(lines[file_index + iatom].split()[1:])
                 self.positions[isnap, iatom, :] = coords
@@ -684,18 +687,23 @@ class AtomicSnapshots:
 
             # Read the atomic positions of each snapshots
             for isnap in range(self.snapshots):
-                # The index where the forces start
-                file_index = isnap * (self.N_atoms + 2) + 2
+                if self.calc_type in ("MD","GEO_OPT"):
+                    # The index where the forces start
+                    file_index = isnap * (self.N_atoms + 2) + 2
 
-                # Read the force for the atoms
-                for iatom in range(self.N_atoms):
-                    atom_force = np.asarray(lines[file_index + iatom].split()[1:])
-                    self.forces[isnap, iatom, :] = atom_force
+                    # Read the force for the atoms
+                    for iatom in range(self.N_atoms):
+                        atom_force = np.asarray(lines[file_index + iatom].split()[1:])
+                        self.forces[isnap, iatom, :] = atom_force
 
-                if debug:
-                    print('FORCES SNAP={}'.format(isnap))
-                    print(self.forces[isnap,:,:])
-                    print()
+                    if debug:
+                        print('FORCES SNAP={}'.format(isnap))
+                        print(self.forces[isnap,:,:])
+                        print()
+                if self.calc_type == "SPE":
+                    for iatom in range(self.N_atoms):
+                        atom_force = np.asarray(lines[4+ iatom].split()[3:])
+                        self.forces[isnap, iatom, :] = atom_force
             # Close the file
             file_force.close()
         
@@ -705,6 +713,7 @@ class AtomicSnapshots:
         
         
         ####### READ THE STRESS FILE ########
+        #TODO: implement SPE possibility for reading the stress file
         units_bar = False
         if not(ext_stress is None):
             if not os.path.exists(file_name_head + ext_stress):
@@ -783,10 +792,13 @@ class AtomicSnapshots:
             lines = file_ener.readlines()
 
             for isnap in range(self.snapshots):
-                self.kinetic_energies[isnap]   = float(lines[isnap + 1].split()[2])
-                self.temperatures[isnap]       = float(lines[isnap + 1].split()[3])
-                self.potential_energies[isnap] = float(lines[isnap + 1].split()[4])
-                self.cons_quant[isnap]         = float(lines[isnap + 1].split()[5])
+                if self.calc_type in ("MD","GEO_OPT"):
+                    self.kinetic_energies[isnap]   = float(lines[isnap + 1].split()[2])
+                    self.temperatures[isnap]       = float(lines[isnap + 1].split()[3])
+                    self.potential_energies[isnap] = float(lines[isnap + 1].split()[4])
+                    self.cons_quant[isnap]         = float(lines[isnap + 1].split()[5])
+                if self.calc_type == "SPE":
+                    self.potential_energies[isnap] = float(lines[1].split()[-1])
             if self.calc_type == 'MD':
                 try:
                     self.dt = float(lines[2].split()[1]) - float(lines[1].split()[1])
@@ -1032,8 +1044,7 @@ class AtomicSnapshots:
         if self.N_atoms != atomic_snapshots.N_atoms:
             raise ValueError("The number of atoms should be the same")
 
-        if self.types != atomic_snapshots.types:
-            print(self.types, atomic_snapshots.types)
+        if sorted(self.types) != sorted(atomic_snapshots.types):
             raise ValueError("The atomic types are different")
 
         if self.dt != atomic_snapshots.dt:
@@ -1932,8 +1943,13 @@ class AtomicSnapshots:
             selected_atoms = set(self.types)
             print("MSD will be computed for ", selected_atoms)
         else:
-            if np.sum(np.isin(selected_atoms, self.types), dtype = int) != len(selected_atoms):
-                raise ValueError("{} not found in the snapshots!")
+            if isinstance(selected_atoms, str):
+                selected_atoms = [selected_atoms]
+            selected_atoms = [atomic_types.strip() for atomic_types in selected_atoms]
+            invalid_atoms = {atom for atomic_types in selected_atoms
+                             for atom in atomic_types.split() if atom not in self.types}
+            if invalid_atoms:
+                raise ValueError("{} not found in the snapshots!".format(sorted(invalid_atoms)))
 
         if custom_ase_atoms is None:
             # Prepare the ase atoms to be read
@@ -1971,7 +1987,7 @@ class AtomicSnapshots:
             if len(selected_atoms) == 1:
                  gs = gridspec.GridSpec(1, 1, figure = fig)
             else:
-                gs = gridspec.GridSpec(len(selected_atoms)//2, 2, figure = fig)
+                gs = gridspec.GridSpec((len(selected_atoms) + 1)//2, 2, figure = fig)
 
         print("Setting the cell dimension and the time step...")
         for snapshot, MD_atoms_snapshot in enumerate(MD_atoms.trajectory):
@@ -1986,8 +2002,9 @@ class AtomicSnapshots:
         
 
         for index, atomic_type in enumerate(selected_atoms):
-            # Select only the atomic type we want
-            MD_atoms_selected = MD_atoms.select_atoms('name {}'.format(atomic_type))
+            # Select the requested atomic type(s), e.g. "C H O" for a combined group
+            selection = ' or '.join('name {}'.format(atom) for atom in atomic_type.split())
+            MD_atoms_selected = MD_atoms.select_atoms(selection)
             # Prepare the MSD analysis
             MSD_tool = MDAnalysis.analysis.msd.EinsteinMSD(MD_atoms_selected, select = 'all', msd_type = 'xyz',  fft = True)
             print("\nGetting the Mean Square Displacement for {} from {:.2f} to {:.2f} ps".format(atomic_type, t_range[0], t_range[1]))
@@ -2430,3 +2447,111 @@ def transform_voigt(tensor, voigt_to_mat = False):
         new_tensor[5] = tensor[0,1]
     
     return new_tensor
+
+
+def find_molecules(self, covalent_cutoff, metal_symbols=("Ca", "Zn", "Mg")):
+    """
+    Group non-metal atoms into molecules using a covalent-distance cutoff.
+
+    Atoms are in the same molecule when they are connected by one or more
+    pairwise distances less than or equal to ``covalent_cutoff``. Metal atoms
+    are excluded so coordination contacts do not join separate molecules.
+
+    Returns a list of molecules, each represented by the original atom indices.
+
+    ai helped from my code
+    """
+    if covalent_cutoff <= 0:
+        raise ValueError("covalent_cutoff must be greater than zero")
+
+    symbols = self.get_chemical_symbols()
+    distances = self.get_all_distances(mic=True)
+    included = [i for i, symbol in enumerate(symbols) if symbol not in metal_symbols]
+    neighbors = {i: [] for i in included}
+
+    for offset, i in enumerate(included):
+        for j in included[offset + 1:]:
+            if distances[i, j] <= covalent_cutoff:
+                neighbors[i].append(j)
+                neighbors[j].append(i)
+
+    molecules = []
+    visited = set()
+    for start in included:
+        if start in visited:
+            continue
+
+        molecule = []
+        stack = [start]
+        visited.add(start)
+        while stack:
+            current = stack.pop()
+            molecule.append(current)
+            for neighbor in neighbors[current]:
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    stack.append(neighbor)
+        molecules.append(sorted(molecule))
+
+    return molecules
+
+
+def find_metal_coordinated_species(
+    self,
+    covalent_cutoff,
+    coordination_cutoff,
+    metal_symbols=("Ca", "Zn", "Mg"),
+):
+    """
+    Find atom indices in molecules coordinated to each metal atom.
+
+    A molecule is considered coordinated when one or more of its oxygen atoms
+    are within ``coordination_cutoff`` of a metal. The result is keyed by each
+    metal's atom index and includes all H, C, and O indices in those molecules,
+    as well as the subset of oxygens directly coordinating the metal.
+    ai helped from my code
+    """
+    if coordination_cutoff <= 0:
+        raise ValueError("coordination_cutoff must be greater than zero")
+
+    symbols = self.get_chemical_symbols()
+    molecules = find_molecules(self, covalent_cutoff, metal_symbols)
+    distances = self.get_all_distances(mic=True)
+    metal_ids = [i for i, symbol in enumerate(symbols) if symbol in metal_symbols]
+    oxygen_ids = [i for i, symbol in enumerate(symbols) if symbol == "O"]
+    hydrogen_ids = [i for i, symbol in enumerate(symbols) if symbol == "H"]
+    carbon_ids = [i for i, symbol in enumerate(symbols) if symbol == "C"]
+
+    if not metal_ids:
+        raise ValueError(f"No atoms found for metal symbols {metal_symbols}")
+
+    molecule_for_atom = {
+        atom_id: molecule_id
+        for molecule_id, molecule in enumerate(molecules)
+        for atom_id in molecule
+    }
+
+    coordinated = {}
+    for metal_id in metal_ids:
+        coordinating_oxygens = [
+            oxygen_id for oxygen_id in oxygen_ids
+            if distances[metal_id, oxygen_id] <= coordination_cutoff
+        ]
+        molecule_ids = sorted({
+            molecule_for_atom[oxygen_id]
+            for oxygen_id in coordinating_oxygens
+        })
+        coordinated_atom_ids = {
+            atom_id
+            for molecule_id in molecule_ids
+            for atom_id in molecules[molecule_id]
+        }
+        coordinated[metal_id] = {
+            "molecule_ids": molecule_ids,
+            "coordinating_oxygen_ids": coordinating_oxygens,
+            "oxygen_ids": [i for i in oxygen_ids if i in coordinated_atom_ids],
+            "carbon_ids": [i for i in carbon_ids if i in coordinated_atom_ids],
+            "hydrogen_ids": [i for i in hydrogen_ids if i in coordinated_atom_ids],
+        }
+
+    return coordinated

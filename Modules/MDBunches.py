@@ -288,8 +288,8 @@ module load cp2k/2024.3\n
         if self.cp2k_dict["_VDW3_FUNCTIONAL_"] != dft_functional_used:
             raise ValueError("The DFT xc is {} whereas the D3 parametrization is {}".format(dft_functional_used, self.cp2k_dict["_VDW3_FUNCTIONAL_"]))
 
-        #TODO: ADD CHOICE BETWEEN TRAJ AND XYZ FILES. FOR NOW ONLY XYZ IS IMPLEMENTED
-        if self.cp2k_dict["_RTYPE_"] in ("ENERGY","ENERGY_FORCE") and not ".traj" in self.structure_file:
+        #TODO: ADD CHOICE BETWEEN TRAJ AND XYZ FILES. FOR NOW ONLY traj IS IMPLEMENTED
+        if self.cp2k_dict["_RTYPE_"] in ("ENERGY","ENERGY_FORCE") and not self.structure_file.endswith((".traj", ".extxyz")):
             raise ValueError("Please use a traj file for POST-SCF calculation")
         elif self.cp2k_dict["_RTYPE_"] == "MD" and not ".xyz" in self.structure_file:
             raise ValueError("Please use a xyz file structure in ANGSTROM for MD simulation")
@@ -650,10 +650,13 @@ module load cp2k/2024.3\n
   METHOD QuickStep
 
   @IF ( ${RTYPE} = ENERGY_FORCE)
-  STRESS_TENSOR DIAGONAL_ANALYTICAL
+#  STRESS_TENSOR DIAGONAL_ANALYTICAL
   @ENDIF
 
   &DFT
+    UKS T
+    CHARGE -1
+    MULTIPLICITY 2
     BASIS_SET_FILE_NAME ${BASIS_POT_PATH}/${BASIS_FILE}
     @IF ${ADMM}
     BASIS_SET_FILE_NAME ${BASIS_POT_PATH}/${BASIS_AUX_FILE}
@@ -815,7 +818,7 @@ module load cp2k/2024.3\n
         &END MULLIKEN
         &HIRSHFELD
             FILENAME =${SYSTEM}-Hirshfeld_charges.dat
-            EACH
+            &EACH
                 JUST_ENERGY 1
             &END EACH
         &END HIRSHFELD

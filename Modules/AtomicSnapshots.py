@@ -701,8 +701,11 @@ class AtomicSnapshots:
                         print(self.forces[isnap,:,:])
                         print()
                 if self.calc_type == "SPE":
+                    for i,txt in enumerate(lines):
+                        if " # Atom" in txt:
+                            index_start = i
                     for iatom in range(self.N_atoms):
-                        atom_force = np.asarray(lines[4+ iatom].split()[3:])
+                        atom_force = np.asarray(lines[index_start + 1 + iatom].split()[3:])
                         self.forces[isnap, iatom, :] = atom_force
             # Close the file
             file_force.close()
@@ -801,9 +804,9 @@ class AtomicSnapshots:
                     self.potential_energies[isnap] = float(lines[1].split()[-1])
             if self.calc_type == 'MD':
                 try:
-                    self.dt = float(lines[2].split()[1]) - float(lines[1].split()[1])
+                    self.dt = float(lines[2].split()[1]) - float(lines[-1].split()[1])
                 except:
-                    print("Set anually the time step. The file is too short. Probably only one step was done.")
+                    print("Set manually the time step. The file is too short. Probably only one step was done.")
                     self.dt = float(input("Please enter the dt: "))
                 print('Update the dt to {} fs'.format(self.dt))
                 self.dt = float(self.dt)
@@ -1044,8 +1047,7 @@ class AtomicSnapshots:
         if self.N_atoms != atomic_snapshots.N_atoms:
             raise ValueError("The number of atoms should be the same")
 
-        if self.types != atomic_snapshots.types:
-            print(self.types, atomic_snapshots.types)
+        if sorted(self.types) != sorted(atomic_snapshots.types):
             raise ValueError("The atomic types are different")
 
         if self.dt != atomic_snapshots.dt:
@@ -1944,8 +1946,13 @@ class AtomicSnapshots:
             selected_atoms = set(self.types)
             print("MSD will be computed for ", selected_atoms)
         else:
-            if np.sum(np.isin(selected_atoms, self.types), dtype = int) != len(selected_atoms):
-                raise ValueError("{} not found in the snapshots!")
+            if isinstance(selected_atoms, str):
+                selected_atoms = [selected_atoms]
+            selected_atoms = [atomic_types.strip() for atomic_types in selected_atoms]
+            invalid_atoms = {atom for atomic_types in selected_atoms
+                             for atom in atomic_types.split() if atom not in self.types}
+            if invalid_atoms:
+                raise ValueError("{} not found in the snapshots!".format(sorted(invalid_atoms)))
 
         if custom_ase_atoms is None:
             # Prepare the ase atoms to be read
@@ -1983,7 +1990,7 @@ class AtomicSnapshots:
             if len(selected_atoms) == 1:
                  gs = gridspec.GridSpec(1, 1, figure = fig)
             else:
-                gs = gridspec.GridSpec(len(selected_atoms)//2, 2, figure = fig)
+                gs = gridspec.GridSpec((len(selected_atoms) + 1)//2, 2, figure = fig)
 
         print("Setting the cell dimension and the time step...")
         for snapshot, MD_atoms_snapshot in enumerate(MD_atoms.trajectory):
@@ -1998,8 +2005,9 @@ class AtomicSnapshots:
         
 
         for index, atomic_type in enumerate(selected_atoms):
-            # Select only the atomic type we want
-            MD_atoms_selected = MD_atoms.select_atoms('name {}'.format(atomic_type))
+            # Select the requested atomic type(s), e.g. "C H O" for a combined group
+            selection = ' or '.join('name {}'.format(atom) for atom in atomic_type.split())
+            MD_atoms_selected = MD_atoms.select_atoms(selection)
             # Prepare the MSD analysis
             MSD_tool = MDAnalysis.analysis.msd.EinsteinMSD(MD_atoms_selected, select = 'all', msd_type = 'xyz',  fft = True)
             print("\nGetting the Mean Square Displacement for {} from {:.2f} to {:.2f} ps".format(atomic_type, t_range[0], t_range[1]))
@@ -2453,6 +2461,8 @@ def find_molecules(self, covalent_cutoff, metal_symbols=("Ca", "Zn", "Mg")):
     are excluded so coordination contacts do not join separate molecules.
 
     Returns a list of molecules, each represented by the original atom indices.
+
+    ai used with my code as starting point
     """
     if covalent_cutoff <= 0:
         raise ValueError("covalent_cutoff must be greater than zero")
@@ -2502,6 +2512,8 @@ def find_metal_coordinated_species(
     are within ``coordination_cutoff`` of a metal. The result is keyed by each
     metal's atom index and includes all H, C, and O indices in those molecules,
     as well as the subset of oxygens directly coordinating the metal.
+
+    ai used with my code as starting point
     """
     if coordination_cutoff <= 0:
         raise ValueError("coordination_cutoff must be greater than zero")
